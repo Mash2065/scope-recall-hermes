@@ -69,6 +69,26 @@ but does not compare this plugin copy against the package. The background worker
 provide resident recall. Without it hooks retain their bounded direct recall and ledger recovery, with any unavailable
 or late channel recorded in diagnostics.
 
+## What Codex attests
+
+The Codex MCP server binds a call to a conversation through Codex's reserved MCP thread metadata only; the model
+cannot supply it as a tool argument. Without it, reads still answer and report the gap
+`mcp_session_is_not_codex_conversation_id`, and `propose_memory`, `revise` and `forget` are refused.
+
+`propose_memory` stores its text as an `assistant_visible` source and returns a capture receipt. It is not tied to a
+turn or to the user message it follows, and it is neither a published fact nor the owner's approval. Facts come from
+consolidation: a separately configured background model reads stored sources, and every fact it proposes cites a
+source reference, its revision and an exact quotation, all checked before acceptance. Codex's hooks carry the turn's
+`turn_id`, `PostToolUse` included; it names the turn's captured messages, and nothing uses it to link a proposal to a
+user message.
+
+A prompt that an application delivers into Codex's user box reaches the hooks as an ordinary user prompt, and nothing
+in that signal tells typing from automation. It is stored as the owner's direct input and carries the owner's
+authority in that session, including for a correction or deletion it asks for. The entry's `verified` principal
+attests the approved account, not who pressed the keys, and there is no delegated-input origin. Keep work between
+agents out of the user box: `handoff_write` records an external agent report (see Task handoffs), and pausing
+recording keeps a session's input out of the store ([Private mode](private-mode.md)).
+
 ## Task handoffs
 
 `handoff_write`, `handoff_list`, `handoff_accept` and `handoff_cancel` are available
