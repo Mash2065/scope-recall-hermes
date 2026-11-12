@@ -291,6 +291,7 @@ SUITES = {
     "claims": [
         "tests/test_denial_values.py",
         "tests/contract/test_claims.py",
+        "tests/contract/test_candidate_conditions.py",
         "tests/contract/test_claim_embed_recovery.py",
     ],
     "deletion": [
