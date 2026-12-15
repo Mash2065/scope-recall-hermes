@@ -24,7 +24,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "verify_l
 SPEC = importlib.util.spec_from_file_location("verify_local_ci", SCRIPT)
 verifier = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verifier)
-PREDICATE = "https://github.com/c410979729-bit/scope-recall-hermes/attestations/local-ci/"
+PREDICATE = "https://github.com/scope-recall/scope-recall-hermes/attestations/local-ci/"
 VERSION = "1.2.3"
 TAG = "v" + VERSION
 REPO = "807"

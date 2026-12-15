@@ -2,6 +2,9 @@
 
 ## [4.2.3.dev0]
 
+- **Canonical repository move.** The canonical repository moved to `https://github.com/scope-recall/scope-recall-hermes`
+  (preserving the original repository's history and stars under the `scope-recall` GitHub organization), with package
+  metadata, documentation links, and local CI attestation predicates updated to match.
 - **Hermes plugin disclosure.** The Hermes plugin README now names the store's loopback recall service and its idle
   allowance, the declared-key reads of recall processes that run outside Hermes, and the optional
   `scope-recall warmup-reranker` download. `docs/host-integration.md` states that a Hermes adapter starts the recall
@@ -212,8 +215,8 @@ Builds on the 4.1.0 unified recall pipeline, optional local ONNX reranking (`hs-
 
 ### Added
 
-- [Antigravity](https://github.com/c410979729-bit/scope-recall-hermes/blob/v4.0.5/docs/install/antigravity.md) can capture completed turns and recall evidence from a local or remote store.
-- [Cherry Studio](https://github.com/c410979729-bit/scope-recall-hermes/blob/v4.0.5/docs/install/cherry-studio.md) can search a shared store through a read-only MCP entry.
+- [Antigravity](docs/install/antigravity.md) can capture completed turns and recall evidence from a local or remote store.
+- [Cherry Studio](docs/install/cherry-studio.md) can search a shared store through a read-only MCP entry.
 - Hermes can run on a separate machine from its store and queue captures while the store is offline.
 - Owners can review and correct source attribution across entries.
 
@@ -229,7 +232,7 @@ Builds on the 4.1.0 unified recall pipeline, optional local ONNX reranking (`hs-
 - The upgrade takes a snapshot before migrating the store from schema 1134 to 1135.
 - To restore owner access for an existing entry without an approved local account, run `scope-recall approve-local-account --host <host> --instance-root <home> --yes` from the owner's account.
 - Reapply the Codex plugin installation to register its new hooks.
-- To rebuild a [Hermes plugin environment](https://github.com/c410979729-bit/scope-recall-hermes/blob/v4.0.5/docs/install/hermes.md), disable and re-enable the plugin, then start a new backend session.
+- To rebuild a [Hermes plugin environment](docs/install/hermes.md), disable and re-enable the plugin, then start a new backend session.
 
 ## [4.0.4] - 2026-11-14
 

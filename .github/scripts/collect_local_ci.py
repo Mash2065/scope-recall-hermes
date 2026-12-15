@@ -39,7 +39,7 @@ TIERS = frozenset(
     ).split()
 )
 LOCKS = ("constraints/release-hashed.txt", "uv.lock")
-REPO_SLUG = "c410979729-bit/scope-recall-hermes"
+REPO_SLUG = "scope-recall/scope-recall-hermes"
 CATALOG = (
     ".github/scripts/hermes_catalog_install.sh",
     ".github/scripts/hermes_remote_install.py",
