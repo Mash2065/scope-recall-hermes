@@ -1,7 +1,14 @@
 # Changelog
 
-## [4.2.3.dev0]
+## [4.2.3] - 2026-12-15
 
+No schema change is needed: stores from `4.2.2` (schema `1138`) work directly with this release.
+
+- **Owner-conflict scan decoupled from recall query length contract.** Added `meaningful_text_terms` (backed by
+  `lexical_terms` instead of `query_terms`) for stored-content tokenization in `core/reflection_conflicts.py` and
+  `core/recall_eligibility.py`. Stored user messages exceeding the 8,192-character recall query limit (such as gateway
+  batch notices or large attachments) no longer raise `ContractError("INPUT_INVALID", "query")` inside `_claim_idle`,
+  eliminating worker crash-loops while still detecting owner conflicts occurring past character 8,192.
 - **Canonical repository move.** The canonical repository moved to `https://github.com/scope-recall/scope-recall-hermes`
   (preserving the original repository's history and stars under the `scope-recall` GitHub organization), with package
   metadata, documentation links, and local CI attestation predicates updated to match.
