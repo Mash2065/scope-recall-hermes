@@ -1195,6 +1195,16 @@ def meaningful_query_terms(query: str) -> tuple[str, ...]:
     )
 
 
+def meaningful_text_terms(text: object) -> tuple[str, ...]:
+    """Meaningful lexical terms for stored text without recall-query length limits or query-cache churn."""
+
+    if type(text) is not str:
+        return ()
+    return tuple(
+        term for term in lexical_terms(text) if term not in _WEAK_QUERY and len(term) > 1 and not _asks_only(term)
+    )
+
+
 def cjk_run_bigrams(text: str, *, limit: int = 256) -> tuple[str, ...]:
     """Bounded overlapping 2-character bigrams across contiguous CJK runs in NFKC-normalized ``text``."""
     normalized = unicodedata.normalize("NFKC", text).casefold()

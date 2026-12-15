@@ -29,6 +29,7 @@ from .recall_policy import (
     hard_identifiers,
     is_deferral_stub,
     meaningful_query_terms,
+    meaningful_text_terms,
     synonym_expansions,
 )
 from .recall_scope import asks_what_held_before, asks_what_was_said
@@ -299,7 +300,7 @@ def _comparable_fact_version(version, names: set[str], terms: set[str], *, model
         payload.get("conditions")
         or not names.intersection(_named_subjects(payload))
         or not isinstance(value, str)
-        or (model_off and not terms.intersection(meaningful_query_terms(payload.get("predicate", ""))))
+        or (model_off and not terms.intersection(meaningful_text_terms(payload.get("predicate", ""))))
     ):
         return None
     if version.state != "active" and not (
@@ -465,7 +466,7 @@ def _personal_slot_requested(payload: dict, terms: set[str], *, partial_value: b
     predicate, value = payload.get("predicate"), payload.get("value_text")
     if isinstance(predicate, str) and terms.intersection(lexical_terms(predicate)):
         return True
-    value_terms = set(meaningful_query_terms(value)) if isinstance(value, str) else set()
+    value_terms = set(meaningful_text_terms(value)) if isinstance(value, str) else set()
     return bool(value_terms and (terms.intersection(value_terms) if partial_value else value_terms <= terms))
 
 

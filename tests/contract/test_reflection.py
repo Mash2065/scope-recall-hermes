@@ -594,3 +594,45 @@ def test_reflection_observations_are_excluded_from_session_brief(app):
         )
     assert all(entry["ref"] != item.ref for entry in manifest)
     assert item.ref not in core.session_brief(ctx)["text"]
+
+
+def test_conflict_scan_survives_oversized_user_message(app):
+    """Stored user content can exceed the 8,192-char recall query contract without wedging the worker."""
+    core, ctx = app
+    populate(core, ctx)
+    run(core, ctx, ReflectionModel())
+    assert observation(core, ctx) is not None
+    oversized = capture(
+        core,
+        ctx,
+        "[ASYNC DELEGATION BATCH COMPLETE] consolidated result follows, not written by a human user. " + "x" * 8900,
+    )
+    run(core, ctx, ReflectionModel())
+    with core.storage.read(ctx) as tx:
+        rows = tx._check().execute("SELECT position, conflicted FROM observation_conflicts").fetchall()
+        rowid = tx._check().execute("SELECT rowid FROM source_events WHERE event_id=?", (oversized.ref,)).fetchone()[0]
+    assert rows and max(row["position"] for row in rows) >= rowid
+    assert all(row["conflicted"] == 0 for row in rows)
+
+
+def test_conflict_scan_detects_conflict_past_query_length_limit(app):
+    """Owner statements past char 8,192 in a stored message still trigger observation conflict detection."""
+    core, ctx = app
+    populate(core, ctx)
+    run(core, ctx, ReflectionModel())
+    assert observation(core, ctx) is not None
+    oversized_conflict = capture(
+        core,
+        ctx,
+        ("log line " * 1000) + " Update: TEST-project no longer encounters connection timeouts.",
+    )
+    run(core, ctx, ReflectionModel())
+    with core.storage.read(ctx) as tx:
+        rows = tx._check().execute("SELECT position, conflicted FROM observation_conflicts").fetchall()
+        rowid = (
+            tx._check()
+            .execute("SELECT rowid FROM source_events WHERE event_id=?", (oversized_conflict.ref,))
+            .fetchone()[0]
+        )
+    assert rows and max(row["position"] for row in rows) >= rowid
+    assert any(row["conflicted"] == 1 for row in rows)

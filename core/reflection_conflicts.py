@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from .recall_policy import meaningful_query_terms
+from .recall_policy import meaningful_text_terms
 from .source_qualification import POLARITY
 
 
@@ -46,11 +46,12 @@ def _source_page(tx, version, members):
         ),
         (position, version.scope_id, version.project_id, version.branch_id),
     ).fetchall()
-    terms = set(meaningful_query_terms(version.payload["value_text"]))
-    conflict = any(
+    terms = set(meaningful_text_terms(version.payload.get("value_text")))
+    conflict = len(terms) >= 2 and any(
         tx.source(row["event_id"], row["source_revision"]) is not None
+        and isinstance(row["content"], str)
         and POLARITY.search(row["content"])
-        and len(terms & set(meaningful_query_terms(row["content"]))) >= 2
+        and len(terms & set(meaningful_text_terms(row["content"]))) >= 2
         for row in rows
     )
     return rows[-1]["position"] if rows else position, bool(conflict)
