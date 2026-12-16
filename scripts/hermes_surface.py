@@ -192,6 +192,32 @@ def is_link(path: Path) -> bool:
     return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
 
 
+def cached_module(root: Path, module: str, cache: dict[str, ast.Module]) -> ast.Module | None:
+    """Parse a cached module once, confined to root without following links."""
+    if module in cache:
+        return cache[module]
+    parts = Path(module).parts
+    if (
+        not parts
+        or Path(module).is_absolute()
+        or not parts[-1].endswith(".py")
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        return None
+    path = root.joinpath(*parts)
+    try:
+        if (
+            not path.is_file()
+            or any(is_link(root.joinpath(*parts[:i])) for i in range(1, len(parts) + 1))
+            or not path.resolve().is_relative_to(root.resolve())
+        ):
+            return None
+    except OSError:
+        return None
+    cache[module] = syntax(path)
+    return cache[module]
+
+
 def source_files(root: Path):
     """Prune environments before descent; never follow source symlinks or junctions."""
 
@@ -223,7 +249,9 @@ def fields(node: ast.AST) -> dict[str, ast.AST]:
     return {}
 
 
-def mapping_keys(tree: ast.AST) -> dict:
+def mapping_keys(
+    tree: ast.AST, root: Path | None = None, relative: str = "", cache: dict[str, ast.Module] | None = None
+) -> dict:
     """Collect possible spread keys within each lexical scope, without flow claims."""
     result: dict = defaultdict(lambda: defaultdict(set))
     for node, scope in nodes(tree):
@@ -235,16 +263,17 @@ def mapping_keys(tree: ast.AST) -> dict:
                     key = literal(target.slice, {})
                     if isinstance(key, str):
                         result[scope][target.value.id].add(key)
-    helpers = spread_helpers(tree)
+    helpers = spread_helpers(tree, root, relative, cache)
     return {scope: {**helpers, **values} for scope, values in result.items()} | {"<helpers>": helpers}
 
 
-def spread_helpers(tree: ast.AST) -> dict[str, set[str]]:
-    """Expose possible fields from local dataclass-to-dict spread helpers.
+def spread_helpers(
+    tree: ast.AST, root: Path | None = None, relative: str = "", cache: dict[str, ast.Module] | None = None
+) -> dict[str, set[str]]:
+    """Expose local dataclass helpers and proven explicit constructor spread keys.
 
-    Only an explicit constructor followed by a method returning an asdict(self)
-    comprehension is recognized. Variable receivers and arbitrary helpers remain
-    unresolved; these are possible fields, not a proof of runtime types.
+    Only direct constructor methods returning an asdict(self) comprehension or literal
+    dict with static string keys are recognized; variable receivers remain unresolved.
     """
     result = {}
     for node in ast.walk(tree):
@@ -259,7 +288,29 @@ def spread_helpers(tree: ast.AST) -> dict[str, set[str]]:
                 comp = returned[0]
                 if any(ast.unparse(g.iter) == "asdict(self).items()" for g in comp.generators):
                     result[f"@{node.name}.{method.name}"] = names
+    if root is not None:
+        result.update(explicit_spread_helpers(tree, root, relative, {} if cache is None else cache))
     return result
+
+
+def _binding_names(tree: ast.AST) -> list[str]:
+    """Collect every name a possible binding introduces, including shadowing locals."""
+    nodes = list(ast.walk(tree))
+    names = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))]
+    names += [n.arg for n in nodes if isinstance(n, ast.arg)]
+    names += [n.name for n in nodes if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+    names += [n.name for n in nodes if isinstance(n, ast.ExceptHandler) and n.name]
+    names += [n.name for n in nodes if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name]
+    names += [n.rest for n in nodes if isinstance(n, ast.MatchMapping) and n.rest]
+    names += [
+        alias.name
+        if alias.name == "*"
+        else alias.asname or (alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name)
+        for node in nodes
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    ]
+    return names
 
 
 def call_parameters(node: ast.Call, keys: dict[str, set[str]]) -> dict:
@@ -329,14 +380,11 @@ def imported_constants(tree: ast.Module, root: Path, relative: str, cache: dict)
 def imported_literal(root: Path, module: str, symbol: str, cache: dict, seen: tuple) -> Any:
     """Follow explicit source imports only; cycles and nonliteral exports stay unknown."""
     key = (module, symbol)
-    path = root / module
-    if key in seen or not path.is_file():
+    if key in seen:
         return None
-    if any(is_link(root.joinpath(*Path(module).parts[:i])) for i in range(1, len(Path(module).parts) + 1)):
+    tree = cached_module(root, module, cache)
+    if tree is None:
         return None
-    if module not in cache:
-        cache[module] = syntax(path)
-    tree = cache[module]
     value = literal(assignments(tree).get(symbol), assignments(tree))
     if isinstance(value, str):
         return value
@@ -348,6 +396,77 @@ def imported_literal(root: Path, module: str, symbol: str, cache: dict, seen: tu
                         root, node.module.replace(".", "/") + ".py", alias.name, cache, (*seen, key)
                     )
     return None
+
+
+def top_binding(tree: ast.Module, relative: str, name: str) -> ast.ClassDef | tuple[str, str] | None:
+    """Resolve a unique top-level class or direct class import, else None."""
+    names = _binding_names(tree)
+    if "*" in names or names.count(name) != 1:
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return node
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (alias.asname or alias.name) == name:
+                    base = relative.split("/")[: -node.level] if node.level else []
+                    module = "/".join([*base, *node.module.split(".")]) + ".py" if node.module else None
+                    return (module, alias.name) if module is not None else None
+    return None
+
+
+def explicit_method_keys(class_node: ast.ClassDef, method_name: str) -> set[str] | None:
+    """Return one undecorated synchronous method's direct literal dict keys."""
+    methods = [
+        node
+        for node in class_node.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method_name
+    ]
+    if len(methods) != 1 or methods[0].decorator_list or not isinstance(methods[0], ast.FunctionDef):
+        return None
+    body = methods[0].body
+    if ast.get_docstring(methods[0], clean=False) is not None:
+        body = body[1:]
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    if not all(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) for item in body[:-1]):
+        return None
+    value = body[-1].value
+    if not isinstance(value, ast.Dict):
+        return None
+    result: set[str] = set()
+    for key in value.keys:
+        if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+            return None
+        result.add(key.value)
+    return result
+
+
+def explicit_spread_helpers(
+    tree: ast.AST, root: Path, relative: str, cache: dict[str, ast.Module]
+) -> dict[str, set[str]]:
+    """Resolve spread keys only for explicit Name(...).method() calls."""
+    result: dict[str, set[str]] = {}
+    if not isinstance(tree, ast.Module):
+        return result
+    for keyword in ast.walk(tree):
+        if not isinstance(keyword, ast.keyword) or keyword.arg is not None:
+            continue
+        value = keyword.value
+        if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+            continue
+        constructor = value.func.value
+        if not isinstance(constructor, ast.Call) or not isinstance(constructor.func, ast.Name):
+            continue
+        binding = top_binding(tree, relative, constructor.func.id)
+        if isinstance(binding, tuple):
+            module, symbol = binding
+            imported = cached_module(root, module, cache)
+            binding = top_binding(imported, module, symbol) if imported is not None else None
+        keys = explicit_method_keys(binding, value.func.attr) if isinstance(binding, ast.ClassDef) else None
+        if keys is not None:
+            result[ast.unparse(value)] = keys
+    return result
 
 
 def observe_call(node: ast.Call, where: dict, constants: dict, keys: dict, interfaces: dict, result: dict) -> None:
@@ -402,7 +521,7 @@ def scan(root: Path, repo: Path | None = None) -> dict:
         count += 1
         relative = path.relative_to(root).as_posix()
         source_hash.update(relative.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
-        constants, keys = imported_constants(tree, root, relative, cache), mapping_keys(tree)
+        constants, keys = imported_constants(tree, root, relative, cache), mapping_keys(tree, root, relative, cache)
         for node, scope in nodes(tree):
             where = {"file": relative, "function": scope, "line": getattr(node, "lineno", 1)}
             row = constructions(node, constants)

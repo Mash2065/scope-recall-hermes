@@ -1,5 +1,28 @@
 # Changelog
 
+## [4.2.4] - 2026-12-16
+
+Existing stores on schema `1138` require no migration.
+
+- **Search.** Explicit Chinese searches can match adjacent words when independent matches cover all meaningful
+  characters. Identifier lookups prefer the literal spelling and use accessible evidence to resolve spelling
+  variants such as hyphens and underscores. Ambiguous substitutions are rejected. Matched answers retain their
+  paired questions.
+- **Candidate evaluation.** Retries check the current evidence and rules so an older failure cannot replace
+  pending work that has new evidence. The evaluator requests at most one proposal and supplies the candidate's
+  kind, subject and predicate itself.
+- **Background work.** The worker selects the first page of ready candidates without loading the full evaluation
+  history. It rechecks each candidate before queuing work. Summary pages wait for a pass with enough time left
+  for a model request. When checking long stored messages for corrections, overlapping text windows
+  keep an unrelated denial far from the topic from suppressing an observation.
+- **Backups and upgrades.** SQLite backups hold a consistent read view while copying committed data. Leave
+  room for the write-ahead log to grow during an active backup. Long upgrades report copied pages, integrity
+  checks and bytes hashed in `store-upgrade.json`.
+- **Usage reports.** Read-only usage queries and budget checks use the same snapshot logic and can rebuild
+  missing or stale totals in temporary tables without modifying the ledger.
+- **Endpoint configuration.** The documentation clarifies that plain HTTP strips credentials even on loopback.
+  Use HTTPS for authenticated endpoints. `allow_insecure_endpoint` permits a plaintext connection only.
+
 ## [4.2.3] - 2026-12-15
 
 No schema change is needed: stores from `4.2.2` (schema `1138`) work directly with this release.

@@ -10,14 +10,32 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
 
 from ..contracts import ContractError
-from .capture_filters import strip_attachment_placeholders, unwrap_codex_question_reply
+from .capture_filters import strip_attachment_placeholders
 from .embedding_budget import bounded_embedding_text, kept_length
 from .endpoint_policy import endpoint_url_shape_ok
-from .events import CJK_RUN, lexical_terms, query_terms, version_suffixes
+from .events import CJK_RUN, lexical_terms, query_terms
 from .owner_view import OWNER_NAME_LENGTH, OWNER_NAMES_LIMIT
+from .recall_identifiers import (
+    code_identifiers,
+    compound_code_identifiers,
+    hard_identifiers,
+    identifier_keys,
+    without_links,
+)
+from .recall_identifiers import (
+    identifier_variants as identifier_variants,
+)
+from .recall_identifiers import (
+    identifiers_compatible as identifiers_compatible,
+)
+from .recall_identifiers import (
+    numbered_link_conflict as numbered_link_conflict,
+)
+from .recall_identifiers import (
+    numbered_links as numbered_links,
+)
 from .retrieval import CandidateRef, SearchContext
 from .secret_patterns import secret_like_text_starts_before
 
@@ -73,21 +91,6 @@ AUTO_ONGOING_PEAK_INFO_FLOOR = 8.2
 
 _WEAK_QUERY = frozenset({"那次", "那件", "那个", "这个", "怎样", "如何", "what", "that", "it"})
 _DEICTIC_CHARS = frozenset("我你您他她它咱这那")
-_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,239}")
-_HARD_IDENTIFIER = re.compile(
-    r"(?<![A-Za-z0-9_])(?:[A-Za-z]{1,24}\d[A-Za-z0-9._/-]*|\d+[A-Za-z][A-Za-z0-9._/-]*)(?![A-Za-z0-9_])"
-)
-_MEASUREMENT_TOKEN = re.compile(
-    r"^\d+(?:\.\d+)?(?:ms|us|ns|sec|secs|s|min|mins|hr|hrs|h|day|days|wk|wks|"
-    r"kb|mb|gb|tb|pb|kib|mib|gib|tib|hz|khz|mhz|ghz|px|rem|em|pt|vw|vh|am|pm|st|nd|rd|th)$",
-    re.I,
-)
-_GENERIC_ATTACHMENT_FILENAME = re.compile(
-    r"^(?:clipboard[_-]?screenshot|screen[_-]?shot(?:[_-]\d[\w.-]*)?|"
-    r"pasted[_-]?image(?:[_-]\d*)?|image(?:[_-]\d+)?|snipaste(?:[_-]\d[\w.-]*)?)\."
-    r"(?:png|jpe?g|webp|gif|bmp)$",
-    re.I,
-)
 _GENERIC_ACTION_TOPICS = frozenset(
     {
         "改好",
@@ -134,54 +137,8 @@ _GENERIC_ACTION_TOPICS = frozenset(
 )
 
 
-def _clean_identifier_source(text: str) -> str:
-    unwrapped = unwrap_codex_question_reply(text)
-    source = text if unwrapped is None else unwrapped
-    source = strip_attachment_placeholders(source)
-    return _HTTP_LINK.sub(" ", source) if "://" in source else source
-
-
-def code_identifiers(text: str) -> frozenset[str]:
-    """Return explicit structural file, symbol, path, or alphanumeric identifiers in ``text``."""
-    found: set[str] = set()
-    normalized = unicodedata.normalize("NFKC", _clean_identifier_source(text))
-    for match in _IDENTIFIER.finditer(normalized):
-        token = match.group().strip("._/-")
-        if len(token) < 2 or _GENERIC_ATTACHMENT_FILENAME.fullmatch(token):
-            continue
-        has_sep = any(ch in "._/-" for ch in token)
-        has_alpha = any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in token)
-        has_digit = any("0" <= ch <= "9" for ch in token)
-        inner_upper = any("A" <= ch <= "Z" for ch in token[1:]) and any("a" <= ch <= "z" for ch in token)
-        if has_sep or (has_alpha and has_digit) or inner_upper:
-            found.add(token.casefold())
-    return frozenset(found)
-
-
-def compound_code_identifiers(text: str) -> frozenset[str]:
-    """Return compound symbol/path/file identifiers excluding PascalCase proper nouns and short tokens."""
-    found: set[str] = set()
-    normalized = unicodedata.normalize("NFKC", _clean_identifier_source(text))
-    for match in _IDENTIFIER.finditer(normalized):
-        token = match.group().strip("._/-")
-        if len(token) < 6 or _GENERIC_ATTACHMENT_FILENAME.fullmatch(token):
-            continue
-        has_sep = any(ch in "._/-" for ch in token)
-        camel_case = "a" <= token[0] <= "z" and any("A" <= ch <= "Z" for ch in token[1:])
-        if has_sep or camel_case:
-            found.add(token.casefold())
-    return frozenset(found)
-
-
 _CJK_TEXT = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-_IDENTIFIER_JOINT = re.compile(r"(?<=[A-Za-z])[ \t_-](?=\d)")
 _CLAUSE_BOUNDARY = re.compile(r"[，,；;。！？!?\n]+|\s+(?:and|also)\s+(?=(?:what|where|which|who|when|how)\b)", re.I)
-# Stop at adjacent non-ASCII prose and common Markdown delimiters. Percent
-# escapes stay in the URL, so an encoded path segment retains its identity.
-_HTTP_LINK = re.compile(r"https?://[a-z0-9._~:/?#\[\]@!$&*+;=%-]+", re.ASCII | re.I)
-_RECORD_PATH = re.compile(r"(?P<parent>.*)/(?P<number>[0-9]+)(?:/(?:files|diff|changes|commits|checks))?/?")
-_POST_PATH = re.compile(r"/(?:[^/]+|i/web)/status/(?P<number>[0-9]+)(?:/(?:photo|video)/[0-9]+)?/?")
-_POST_SITES = frozenset({"x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"})
 
 
 def _validate_prompt_encoding(prompt_encoding: object) -> None:
@@ -717,7 +674,7 @@ def query_is_relevant(query: str, content: str) -> bool:
     if not q:
         return False
     overlap = len(q.intersection(lexical_terms(content)))
-    if hard_identifiers(query).intersection(hard_identifiers(content)):
+    if identifier_keys(query).intersection(identifier_keys(content)):
         return True
     return shares_enough(overlap, len(q))
 
@@ -786,6 +743,65 @@ def _has_cjk_trigram_anchor(query: str, matches: Iterable[str]) -> bool:
     return any(first + second[1] in asked for first in held for second in by_first.get(first[1], ()))
 
 
+def _supported_cjk_evidence_count(
+    query: str,
+    asked: Iterable[str],
+    matched: Iterable[str],
+) -> int:
+    """Count independent hits when per-run CJK character coverage is complete.
+
+    ``asked`` is the question's existing asked terms. A bigram excluded by the
+    query grammar may leave its characters uncovered, while a meaningful bigram
+    omitted only by the query term budget still needs coverage. Non-CJK asked
+    terms must all match, coverage needs a matched CJK bigram, and each distinct
+    hit counts once across runs without adjacent overlapping bigrams counting
+    twice in one run. A standalone CJK character can only invalidate coverage.
+    Incomplete coverage or no matched CJK bigram returns 0.
+    """
+    asked_set = set(asked)
+    hits = asked_set.intersection(matched)
+    non_cjk = {term for term in asked_set if not _is_cjk_bigram(term)}
+    supported = non_cjk.issubset(hits)
+    cjk_hit = False
+    independent = len(non_cjk.intersection(hits))
+    picked: set[str] = set()
+    normalized = unicodedata.normalize("NFKC", _asked_text(query)).casefold()
+    for run in CJK_RUN.findall(normalized):
+        if len(run) == 1:
+            if run not in _WEAK_QUERY and not _asks_only(run):
+                supported = False
+            continue
+        needed = [False] * len(run)
+        covered = [False] * len(run)
+        hits_at: list[int] = []
+        for index in range(len(run) - 1):
+            bigram = run[index : index + 2]
+            if bigram in _WEAK_QUERY or _asks_only(bigram):
+                continue
+            needed[index] = needed[index + 1] = True
+            if bigram in hits:
+                covered[index] = covered[index + 1] = True
+                hits_at.append(index)
+                cjk_hit = True
+        if not any(needed):
+            continue
+        if not hits_at:
+            supported = False
+            continue
+        if any(required and not covered[position] for position, required in enumerate(needed)):
+            supported = False
+        last_end = -1
+        for start in hits_at:
+            term = run[start : start + 2]
+            if term in picked:
+                continue
+            if start > last_end:
+                picked.add(term)
+                independent += 1
+                last_end = start + 1
+    return independent if supported and cjk_hit else 0
+
+
 def query_is_specific(
     query: str,
     *,
@@ -813,6 +829,14 @@ def query_is_specific(
         effective = asked_terms(query) or terms
         if matched_terms / len(effective) >= 0.30 and _has_cjk_trigram_anchor(query, matched_query_terms or ()):
             return True
+    if matched_terms >= 2 and matched_query_terms:
+        asked = asked_terms(query)
+        hits = set(terms).intersection(matched_query_terms).intersection(asked)
+        if any(_is_cjk_bigram(term) for term in hits):
+            independent = _supported_cjk_evidence_count(query, asked, hits)
+            available = min(matched_terms, independent)
+            if available >= _specificity_required(len(hits)) and asked and available / len(asked) >= 0.30:
+                return True
     return any(hits / count >= 0.30 for hits, count in _matched_substantive_clauses(query, matched_query_terms or ()))
 
 
@@ -1062,7 +1086,7 @@ def asks_without_answering(text: str) -> bool:
     """
     if type(text) is not str:
         return False
-    cleaned = _HTTP_LINK.sub(" ", text) if "://" in text else text
+    cleaned = without_links(text)
     body = _without_closing(unicodedata.normalize("NFKC", cleaned).strip(), _TRAILING_MARKS)
     if not body or len(body) > QUESTION_MAX_CHARS:
         return False
@@ -1187,12 +1211,16 @@ def is_memory_diagnostic_meta(text: str, *, query: str) -> bool:
     )
 
 
+def _meaningful_terms(terms: Iterable[str]) -> tuple[str, ...]:
+    """Filter candidate terms to the meaningful ones used for lexical relevance."""
+
+    return tuple(term for term in terms if term not in _WEAK_QUERY and len(term) > 1 and not _asks_only(term))
+
+
 def meaningful_query_terms(query: str) -> tuple[str, ...]:
     """Terms that can establish lexical relevance for one candidate."""
 
-    return tuple(
-        term for term in query_terms(query) if term not in _WEAK_QUERY and len(term) > 1 and not _asks_only(term)
-    )
+    return _meaningful_terms(query_terms(query))
 
 
 def meaningful_text_terms(text: object) -> tuple[str, ...]:
@@ -1200,9 +1228,7 @@ def meaningful_text_terms(text: object) -> tuple[str, ...]:
 
     if type(text) is not str:
         return ()
-    return tuple(
-        term for term in lexical_terms(text) if term not in _WEAK_QUERY and len(term) > 1 and not _asks_only(term)
-    )
+    return _meaningful_terms(lexical_terms(text))
 
 
 def cjk_run_bigrams(text: str, *, limit: int = 256) -> tuple[str, ...]:
@@ -1473,129 +1499,6 @@ def synonym_expansions(query: str) -> dict[str, str]:
                     if len(expansions) >= _SYNONYM_TERM_LIMIT:
                         return expansions
     return expansions
-
-
-def hard_identifiers(text: str) -> frozenset[str]:
-    # A release is also identified by its version suffix: "rc28" for 3.1.0rc28.
-    unwrapped = unwrap_codex_question_reply(text)
-    source = strip_attachment_placeholders(text if unwrapped is None else unwrapped)
-    matches = frozenset(
-        token
-        for match in _HARD_IDENTIFIER.finditer(source)
-        if not _MEASUREMENT_TOKEN.fullmatch(token := match.group(0).casefold())
-    )
-    return matches | version_suffixes(source)
-
-
-def _written_forms(text: str) -> frozenset[str]:
-    """Hard identifiers with their hyphens and underscores dropped, so H-100 and H100 are one name."""
-    return frozenset(identifier.replace("-", "").replace("_", "") for identifier in hard_identifiers(text))
-
-
-def _spelled_out_forms(text: str) -> frozenset[str]:
-    """The same names, also as they read with a space or dash between letters and their digits.
-
-    A reply writes "DLSS 5" and "glm-5.3-flash" where the question wrote DLSS5
-    and glm5.3-flash; compared as written, the reply would be refused as naming
-    a different thing.  Only the text being offered is read both ways: read that
-    way, a query asking for "the top 5 options" would start demanding that an
-    answer contain "top5", and a query about H100 would ask for "H100as".
-    """
-    return _written_forms(text) | _written_forms(_IDENTIFIER_JOINT.sub("", text))
-
-
-def _is_hex_digest(form: str) -> bool:
-    """Whether ``form`` is an 8..64 character hexadecimal digest rather than a named product or version token."""
-    return (
-        8 <= len(form) <= 64
-        and all(ch in "0123456789abcdef" for ch in form)
-        and any(ch.isdigit() for ch in form)
-        and any(ch.isalpha() for ch in form)
-        and (len(form) >= 16 or sum(a.isdigit() != b.isdigit() for a, b in zip(form, form[1:], strict=False)) >= 2)
-    )
-
-
-def _hex_prefix_compatible(left: str, right: str) -> bool:
-    if left == right:
-        return True
-    short, full = (left, right) if len(left) <= len(right) else (right, left)
-    return (
-        len(short) >= 7
-        and len(full) <= 64
-        and _is_hex_digest(full)
-        and all(ch in "0123456789abcdef" for ch in short)
-        and full.startswith(short)
-    )
-
-
-def identifiers_compatible(query: str, content: str, *, numbered_urls: bool = False) -> bool:
-    """Keep distinct hard identifiers separate while supporting comparisons and short/full hex digest prefixes.
-
-    A query naming H100 may only admit content that carries H100.  A query
-    naming both H100 and H200 can therefore admit one side of the comparison
-    at a time, with the evidence identity preserved for each side.
-    """
-
-    # Account handles and tracking parameters inside a record's URL do not
-    # name additional objects. Identifiers in the surrounding question still do.
-    if numbered_urls and "://" in query:
-        query = _HTTP_LINK.sub(lambda match: " " if _numbered_link(match[0]) else match[0], query)
-    requested = _written_forms(query)
-    if not requested:
-        return True
-    if any(len(item) >= 10 and not _is_hex_digest(item) for item in requested):
-        specific_requested = frozenset(
-            item for item in requested if len(item) >= 4 or any(item in other for other in requested if other != item)
-        )
-        if specific_requested:
-            requested = specific_requested
-    offered = _spelled_out_forms(content)
-    if requested.intersection(offered):
-        return True
-    return any(_hex_prefix_compatible(req, off) for req in requested for off in offered)
-
-
-def _numbered_link(link: str) -> tuple[str, str, str] | None:
-    """Read a record's identity from its permalink, including views of the same record."""
-    try:
-        url = urlsplit(link.partition("?")[0].partition("#")[0].rstrip(".;:]!"))
-    except ValueError:
-        return None
-    site = url.netloc.rpartition("@")[2].casefold()
-    if site in _POST_SITES and (post := _POST_PATH.fullmatch(url.path.casefold())):
-        return "x.com", "/status", post["number"]
-    path = url.path.casefold() if site in {"github.com", "www.github.com"} else url.path
-    if site and (record := _RECORD_PATH.fullmatch(path)):
-        return site, record["parent"], record["number"]
-    return None
-
-
-def numbered_links(text: str) -> set[tuple[str, str, str]]:
-    """Return canonical (site, collection path, record number) identities for absolute links."""
-    return {record for match in _HTTP_LINK.finditer(text) if (record := _numbered_link(match[0])) is not None}
-
-
-def numbered_link_conflict(requested: set[tuple[str, str, str]], content: str) -> bool:
-    """Veto an automatic match naming a different record in the same collection.
-
-    Replies may omit a link or cite another site. Only an explicit competing
-    identity is negative evidence. A comparison may find either requested record.
-    """
-    if not requested or "://" not in content:
-        return False
-    families: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    for site, parent, number in requested:
-        families.setdefault((site, parent.casefold()), set()).add((parent, number))
-    conflict = False
-    for site, parent, number in numbered_links(content):
-        targets = families.get((site, parent.casefold()), ())
-        if any(other_number == number for _, other_number in targets):
-            return False
-        # GitHub normalizes repository names. On a generic site, only the
-        # same spelling proves that different numbers compete in one collection.
-        if any(other_parent == parent for other_parent, _ in targets):
-            conflict = True
-    return conflict
 
 
 def applicability(context: SearchContext, project_id: str | None, branch_id: str | None) -> str:

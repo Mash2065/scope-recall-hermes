@@ -302,6 +302,135 @@ def second():
     assert second["spreads"][0]["possible_keys"] == ["second"]
 
 
+def test_explicit_spread_methods_confirm_imported_and_same_module_keys(host, repo):
+    write(
+        host,
+        "records/tints.py",
+        'class Tint:\n    def spread(self):\n        return {"tint": self.tint, "shade": self.shade}\n',
+    )
+    result = take(
+        host,
+        repo,
+        """
+from records.tints import Tint as Tone
+class Banner:
+    def parameters(self):
+        def nested():
+            return {"leak": self.value}
+        return {"height": self.height, "width": self.width}
+invoke_hook("pre", **Tone(self.value).spread(), **Banner().parameters())
+""",
+    )
+    hook = next(call for call in result["calls"] if call["kind"] == "hook")
+    assert hook["spreads"] == [
+        {"expression": "Tone(self.value).spread()", "possible_keys": ["shade", "tint"]},
+        {"expression": "Banner().parameters()", "possible_keys": ["height", "width"]},
+    ]
+
+
+def test_explicit_spread_key_loss_remains_a_required_difference(host, repo):
+    write(
+        host,
+        "records/tints.py",
+        'class Tint:\n    def spread(self):\n        return {"tint": self.tint, "shade": self.shade}\n',
+    )
+    source = 'from records.tints import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n'
+    old = take(host, repo, source)
+    write(
+        host,
+        "records/tints.py",
+        'class Tint:\n    def spread(self):\n        return {"tint": self.tint}\n',
+    )
+    new = take(host, repo, source)
+    required = surface.difference_groups(old, new)["required"]
+    assert any("KEYWORDS MISSING: hook pre" in line and "shade" in line for line in required)
+
+
+def test_explicit_spread_uses_only_its_imported_module(host, repo):
+    write(host, "records/tints.py", 'class Tint:\n    def spread(self):\n        return {"alpha": 1}\n')
+    write(host, "records/tones.py", 'class Tint:\n    def spread(self):\n        return {"beta": 1}\n')
+    result = take(
+        host,
+        repo,
+        'from records.tones import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+    )
+    hook = next(call for call in result["calls"] if call["kind"] == "hook")
+    assert hook["spreads"][0]["possible_keys"] == ["beta"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "from records.tints import Tint as Tone\nfrom records.tones import Tint as Tone\n"
+            'invoke_hook("pre", **Tone(value).spread())\n',
+            id="ambiguous-imports",
+        ),
+        pytest.param(
+            "from records.tints import Tint as Tone\ndef render():\n    Tone = object()\n"
+            '    invoke_hook("pre", **Tone(value).spread())\n',
+            id="local-assignment",
+        ),
+        pytest.param(
+            "from records.tints import Tint as Tone\ndef render(Tone):\n"
+            '    invoke_hook("pre", **Tone(value).spread())\n',
+            id="parameter-shadow",
+        ),
+        pytest.param(
+            'from records.tints import Tint as Tone\ninstance = Tone(value)\ninvoke_hook("pre", **instance.spread())\n',
+            id="variable-receiver",
+        ),
+        pytest.param(
+            'from records.tints import Pattern as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+            id="unconfirmed-symbol",
+        ),
+        pytest.param(
+            'from records.dynamic import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+            id="dynamic-return",
+        ),
+        pytest.param(
+            'from records.multiple import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+            id="multiple-returns",
+        ),
+        pytest.param(
+            'from records.async_tints import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+            id="async-return",
+        ),
+        pytest.param(
+            'from records.decorated import Tint as Tone\ninvoke_hook("pre", **Tone(value).spread())\n',
+            id="decorated-method",
+        ),
+    ],
+)
+def test_explicit_spread_rejects_unconfirmed_keys(host, repo, source):
+    write(
+        host,
+        "records/tints.py",
+        'class Tint:\n    def spread(self):\n        return {"tint": self.tint, "shade": self.shade}\n',
+    )
+    write(host, "records/tones.py", 'class Tint:\n    def spread(self):\n        return {"other": self.other}\n')
+    write(host, "records/dynamic.py", 'class Tint:\n    def spread(self):\n        return {"tint": 1, **self.rest}\n')
+    write(
+        host,
+        "records/multiple.py",
+        "class Tint:\n    def spread(self):\n        if self.flag:\n"
+        '            return {"tint": 1}\n        return {"shade": 2}\n',
+    )
+    write(
+        host,
+        "records/async_tints.py",
+        'class Tint:\n    async def spread(self):\n        return {"tint": 1}\n',
+    )
+    write(
+        host,
+        "records/decorated.py",
+        'class Tint:\n    @decorator\n    def spread(self):\n        return {"tint": 1}\n',
+    )
+    result = take(host, repo, source)
+    hook = next(call for call in result["calls"] if call["kind"] == "hook")
+    assert [spread["possible_keys"] for spread in hook["spreads"]] == [[]]
+
+
 def test_identical_new_calls_are_not_hidden_and_keyword_deltas_are_explicit(host, repo):
     old = take(host, repo, "memory.sync_turn(text, old=value)")
     new = take(host, repo, "memory.sync_turn(text, new=value)")
