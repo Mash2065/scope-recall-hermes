@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import webbrowser
+from pathlib import Path
 
 from scope_recall.contracts import ContractError
 from scope_recall.host_registry import INSTALL_HOSTS
@@ -20,6 +21,11 @@ def parser():
     result.add_argument("--root", help="shared store root")
     result.add_argument("--host", choices=INSTALL_HOSTS)
     result.add_argument("--instance-root", help="host installation home for a store of its own")
+    result.add_argument(
+        "--context-db",
+        type=Path,
+        help="history journal to browse, defaulting to context.sqlite3 beside the memory store",
+    )
     return result
 
 
@@ -27,7 +33,7 @@ def main(argv=None):
     """Print and open a fresh process capability, then close the socket on interrupt."""
     args = parser().parse_args(argv)
     try:
-        with UIServer(UIApi(open_management(args))) as server:
+        with UIServer(UIApi(open_management(args), context_db=args.context_db)) as server:
             print(server.url, flush=True)
             print("Ctrl+C to stop / 按 Ctrl+C 停止", flush=True)
             try:

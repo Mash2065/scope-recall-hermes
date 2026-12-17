@@ -10,6 +10,7 @@ import getpass
 import secrets
 import time
 from collections import OrderedDict
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
@@ -38,14 +39,14 @@ def text(data, key, default=None):
     return value
 
 
-def number(data, key, default=None):
+def number(data, key, default=None, *, minimum=1):
     """Read an integer shared by JSON bodies and URL query parameters."""
     value = data.get(key, default)
     if value is None:
         return None
     if type(value) is str and value.isascii() and value.isdecimal() and len(value) < 12:
         value = int(value)
-    if type(value) is not int or not 1 <= value < 2**63:
+    if type(value) is not int or not minimum <= value < 2**63:
         raise ContractError("INPUT_INVALID", key)
     return value
 
@@ -74,9 +75,12 @@ def flag(data, key):
 class UIApi:
     """Bind a selected owner API and serialize ephemeral review/confirmation state."""
 
-    def __init__(self, management):
+    def __init__(self, management, context_db=None):
         self.management = management
         self.binding = management.core.storage.binding
+        self.context_db = (
+            Path(context_db) if context_db is not None else Path(self.binding.data_directory) / "context.sqlite3"
+        )
         # Mint copy metadata before serving: GET status must never create it.
         self.copy_id = installation_copy_id(self.binding.data_directory, self.binding.installation_id)
         self.previews = OrderedDict()
@@ -133,6 +137,8 @@ class UIApi:
             "reviews",
             "review-actions",
             "review-policy",
+            "context-sessions",
+            "context-session",
         }:
             return self._read_control(route, data)
         if route in {"list", "search"}:
@@ -172,6 +178,10 @@ class UIApi:
 
     def _read_control(self, route, data):
         """Dispatch entry, status and health reads."""
+        if route == "context-sessions":
+            return self._context_sessions(data)
+        if route == "context-session":
+            return self._context_session(data)
         if route in {"reviews", "review-actions", "review-policy"}:
             return self._read_reviews(route, data)
 
@@ -187,6 +197,54 @@ class UIApi:
             if route in {"health", "health-actions"}
             else self._entry_or_status(route, data)
         )
+
+    def _context_store(self):
+        """Open an existing history journal without creating or changing it."""
+        if not self.context_db.is_file():
+            return None
+        from scope_recall.context_hub.store import ContextStore
+
+        return ContextStore(self.context_db, read_only=True)
+
+    def _context_sessions(self, data):
+        """List host histories through the sidecar's bounded read-only interface."""
+        store = self._context_store()
+        if store is None:
+            return {
+                "available": False,
+                "path": str(self.context_db),
+                "items": [],
+                "total": 0,
+                "next_offset": None,
+                "harness_counts": [],
+            }
+        return {
+            "available": True,
+            "path": str(self.context_db),
+            **store.sessions(
+                harness=text(data, "harness"),
+                query=text(data, "query", "") or "",
+                limit=number(data, "limit", 50),
+                offset=number(data, "offset", 0, minimum=0),
+            ),
+        }
+
+    def _context_session(self, data):
+        """Return a page of complete events for a selected host and session identity."""
+        store = self._context_store()
+        if store is None:
+            return {"available": False, "path": str(self.context_db), "items": [], "total": 0, "next_offset": None}
+        return {
+            "available": True,
+            "path": str(self.context_db),
+            **store.session_events(
+                harness=text(data, "harness"),
+                host_id=text(data, "host_id"),
+                session_id=text(data, "session_id"),
+                limit=number(data, "limit", 50),
+                offset=number(data, "offset", 0, minimum=0),
+            ),
+        }
 
     def _read_health(self, route, data):
         """Read health findings or undoable action receipts."""

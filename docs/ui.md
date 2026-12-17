@@ -13,6 +13,13 @@ memory command:
 scope-recall ui --host hermes --instance-root /path/to/host-home
 ```
 
+The **Old sessions** page reads the context journal at
+`<selected store data directory>/context.sqlite3`. Choose another journal with
+`--context-db /path/to/context.sqlite3`. Import histories first with
+`scope-recall context ingest`. The page groups sessions by harness, host and
+session, searches across recorded events, and opens each session's complete
+source and parsed event records. Reading the journal does not change it.
+
 The command prints a link and opens it in your default browser. If the browser
 does not open, copy the printed link into a browser on this computer. Keep the
 terminal open while using the page. Press Ctrl+C in that terminal to stop it;
@@ -38,6 +45,11 @@ and English otherwise. The language selector switches between both languages.
   searches are ignored. Continue waits for the current request to finish.
   Open an item to read its content, source links and version history. Continue
   under history loads older versions. Open source links to read original words.
+- **Old sessions** groups imported conversations by harness, host and session.
+  Search and continue through the session list, then open a session to inspect
+  each source row and its parsed messages, tool events, usage and other stored
+  fields. Session events are paginated so long histories remain navigable. The
+  page reads the selected context journal and does not import host logs itself.
 - **Corrections and deletion** start from an item's detail view. A derived
   fact needs a correction value or an explicit withdrawal; original words cannot be edited. Mute,
   unmute and delete display their affected items and sources before execution.

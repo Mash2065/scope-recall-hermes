@@ -29,6 +29,13 @@ let reviewPolicyState = null;
 
 let handoffBefore = null;
 let handoffRows = [];
+let contextSessionPage = null;
+let contextSessionRows = [];
+let contextSessionNext = null;
+let selectedContextSession = null;
+let contextEventRows = [];
+let contextEventNext = null;
+let contextEventTotal = 0;
 let healthCursor = null;
 let healthActionsBefore = null;
 let healthPages = [];
@@ -112,12 +119,92 @@ async function loadPage(page) {
   if (page === "reviews") await loadReviews(false);
   if (page === "entries") await loadEntries();
   if (page === "browse") await browse(false);
+  if (page === "old-sessions") await loadContextSessions(false);
   if (page === "handoffs") await loadHandoffs(false);
   if (page === "health") await loadHealth(false);
   if (page === "recalls") await loadRecalls(false);
   if (page === "quarantine") await loadQuarantine(false);
   if (page === "private") privateState(await request("private"));
   if (page === "backup") backup(await request("backup"));
+}
+async function loadContextSessions(more) {
+  const filters = formValues("context-session-filters");
+  if (more && contextSessionNext !== null) filters.offset = contextSessionNext;
+  const data = await request("context-sessions", filters);
+  contextSessionPage = data;
+  contextSessionRows = more ? [...contextSessionRows, ...data.items] : data.items;
+  contextSessionNext = data.next_offset;
+  $("context-session-next").disabled = contextSessionNext === null;
+  $("context-session-detail").hidden = true;
+  renderContextSessions();
+}
+function renderContextSessions() {
+  $("context-session-items").replaceChildren();
+  if (!contextSessionPage) return;
+  $("context-journal-status").textContent = contextSessionPage.available
+    ? `${t("journalPath")}: ${contextSessionPage.path}`
+    : `${t("journalMissing")} ${contextSessionPage.path}`;
+  $("context-session-count").textContent = `${t("sessionsFound")}: ${contextSessionPage.total}`;
+  for (const group of contextSessionPage.harness_counts || []) {
+    const items = contextSessionRows.filter((item) => item.harness === group.harness);
+    const section = node("section", undefined, $("context-session-items"));
+    section.className = "context-harness-group";
+    node("h3", `${t("harness")}: ${group.harness} · ${group.sessions}`, section);
+    if (!items.length) {
+      node("p", t("sessionsOnOtherPages"), section);
+      continue;
+    }
+    for (const item of items) {
+      const row = node("article", undefined, section);
+      const button = node("button", `${item.host_id} · ${item.session_id}`, row);
+      button.className = "context-session-open";
+      button.addEventListener("click", () => run(() => openContextSession(item)));
+      for (const [label, value] of [
+        ["projects", item.projects], ["models", item.models], ["lastActivity", item.last_activity],
+        ["observations", item.observations], ["messages", item.messages],
+        ["toolCalls", item.tool_calls], ["toolResults", item.tool_results],
+      ]) {
+        const line = node("p", undefined, row);
+        node("strong", `${t(label)}: `, line);
+        node("span", value ?? "—", line);
+      }
+    }
+  }
+}
+async function openContextSession(item) {
+  selectedContextSession = item;
+  contextEventRows = [];
+  contextEventNext = 0;
+  $("context-session-detail").hidden = false;
+  renderContextEvents();
+  await loadContextEvents(false);
+  $("context-session-detail").scrollIntoView({block: "start"});
+}
+async function loadContextEvents(more) {
+  if (!selectedContextSession) return;
+  const item = selectedContextSession;
+  const data = await request("context-session", {
+    harness: item.harness, host_id: item.host_id, session_id: item.session_id,
+    limit: 25, offset: more ? contextEventNext : 0,
+  });
+  contextEventRows = more ? [...contextEventRows, ...data.items] : data.items;
+  contextEventTotal = data.total;
+  contextEventNext = data.next_offset;
+  $("context-events-next").disabled = contextEventNext === null;
+  renderContextEvents();
+}
+function renderContextEvents() {
+  if (!selectedContextSession) return;
+  const item = selectedContextSession;
+  $("context-session-title").textContent = `${item.harness} · ${item.host_id} · ${item.session_id}`;
+  $("context-session-metadata").textContent = JSON.stringify(item, null, 2);
+  $("context-events").replaceChildren();
+  node("h4", `${t("sessionEvents")}: ${contextEventRows.length} / ${contextEventTotal}`, $("context-events"));
+  for (const event of contextEventRows) {
+    const row = node("article", undefined, $("context-events"));
+    node("h4", `${event.event_type} · ${event.role} · ${event.occurred_at || "—"}`, row);
+    node("pre", JSON.stringify(event, null, 2), row);
+  }
 }
 async function loadEntries() {
   const data = await request("entries");
@@ -390,6 +477,8 @@ function translate() {
   if (reviewRows.length) renderReviews();
   if (reviewActionRows.length) renderReviewActions();
   if (reviewPolicyState) renderReviewPolicy();
+  if (contextSessionPage) renderContextSessions();
+  if (selectedContextSession) renderContextEvents();
 
   if (handoffRows.length) renderHandoffs();
   if (healthPages.length) renderHealth();
@@ -403,6 +492,11 @@ $("language").addEventListener("change", () => {
 });
 for (const button of document.querySelectorAll("[data-page]")) button.addEventListener("click", () => run(() => loadPage(button.dataset.page)));
 $("refresh-overview").addEventListener("click", () => run(() => loadPage("overview")));
+$("context-session-filters").addEventListener("submit", (event) => { event.preventDefault(); run(() => loadContextSessions(false)); });
+$("refresh-context-sessions").addEventListener("click", () => run(() => loadContextSessions(false)));
+$("context-session-next").addEventListener("click", () => run(() => loadContextSessions(true)));
+$("context-session-back").addEventListener("click", () => { $("context-session-detail").hidden = true; });
+$("context-events-next").addEventListener("click", () => run(() => loadContextEvents(true)));
 $("health-next").addEventListener("click", () => run(() => loadHealth(true)));
 $("health-actions-next").addEventListener("click", () => run(() => loadHealthActions(true)));
 $("refresh-quarantine").addEventListener("click", () => run(() => loadQuarantine(false)));

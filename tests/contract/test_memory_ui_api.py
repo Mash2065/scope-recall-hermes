@@ -137,6 +137,32 @@ def test_backup_status_uses_public_state_reader(web_api, monkeypatch):
     assert api.backup()["problem"] == "synthetic failure"
 
 
+def test_old_sessions_routes_use_an_existing_read_only_context_journal(web_api, tmp_path):
+    from scope_recall.context_hub.adapters import adapter_for
+    from scope_recall.context_hub.store import ContextStore
+
+    api, _item = web_api
+    api.context_db = tmp_path / "context.sqlite3"
+    assert api.read("context-sessions", {})["available"] is False
+    assert not api.context_db.exists()
+
+    history = tmp_path / "history.jsonl"
+    history.write_text('{"id":"turn-1","session_id":"old-1","role":"user","content":"hello"}\n')
+    ContextStore(api.context_db).ingest(adapter_for("dsh", host_id="laptop"), [history])
+    sessions = api.read("context-sessions", {})
+    assert sessions["available"] is True
+    assert sessions["total"] == 1
+    session = sessions["items"][0]
+    events = api.read(
+        "context-session",
+        {"harness": session["harness"], "host_id": session["host_id"], "session_id": session["session_id"]},
+    )
+    assert events["total"] == 2
+    assert events["items"][0]["event_type"] == "source"
+    with pytest.raises(ContractError, match="INPUT_INVALID"):
+        api.read("context-sessions", {"offset": -1})
+
+
 def test_entry_controls_are_available_through_management_routes(web_api, monkeypatch):
     import getpass
 

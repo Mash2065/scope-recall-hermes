@@ -204,6 +204,7 @@ def test_user_guide_covers_startup_pages_and_local_access():
         "POST",
         "**Overview**",
         "**Browse and search**",
+        "**Old sessions**",
         "**Private mode**",
         "**Export**",
         "**Backup status**",
@@ -449,6 +450,7 @@ def test_entry_handoff_and_existing_pages_coexist():
         "browse",
         "health",
         "recalls",
+        "old-sessions",
         "quarantine",
         "private",
         "export",
@@ -486,3 +488,48 @@ const assert = require('assert/strict');
     result = subprocess.run([executable, "-e", script, str(ASSETS)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"usage": True}
+
+
+def test_old_session_page_groups_and_displays_complete_event_pages():
+    executable = os.environ.get("SCOPE_RECALL_TEST_NODE")
+    if not executable:
+        pytest.skip("host tier requires its declared Node helper")
+    script = (
+        DOM_HARNESS
+        + r"""
+const assert = require('assert/strict');
+(async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  const session = {harness: 'codex', host_id: 'TEST-host', session_id: 'TEST-session',
+    projects: '/TEST/repo', models: 'TEST-model', last_activity: 'TEST-time', observations: 2,
+    messages: 1, tool_calls: 0, tool_results: 0};
+  contextSessionPage = {harness_counts: [{harness: 'codex', sessions: 1}]};
+  contextSessionRows = [session];
+  renderContextSessions();
+  assert(document.getElementById('context-session-items').textContent.includes('TEST-session'));
+  let requested = [];
+  global.fetch = async url => {
+    requested.push(url);
+    const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+    const event = {event_id: 'TEST-event-' + offset, harness: 'codex', host_id: 'TEST-host',
+      session_id: 'TEST-session', event_type: offset ? 'message' : 'source', role: offset ? 'user' : 'system',
+      content: '<img onerror="global.executed=true">', source_path: '/TEST/history.jsonl', source_offset: offset,
+      occurred_at: 'TEST-time', usage: {total_tokens: offset ? 5 : null}, metadata: {native_id: 'TEST-native'}};
+    return {ok: true, json: async () => ({data: {items: [event], total: 2, next_offset: offset ? null : 1}})};
+  };
+  await openContextSession(session);
+  assert(document.getElementById('context-events').textContent.includes('TEST-native'));
+  assert(document.getElementById('context-events').textContent.includes('<img onerror='));
+  assert.equal(global.executed, undefined);
+  assert.equal(document.getElementById('context-events-next').disabled, false);
+  await loadContextEvents(true);
+  assert.equal(requested.length, 2);
+  assert.equal(new URL(requested[1], 'http://localhost').searchParams.get('offset'), '1');
+  assert(document.getElementById('context-events').textContent.includes('TEST-event-1'));
+  console.log(JSON.stringify({grouping: true, fullRecords: true, pagination: true, literal: true}));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    )
+    result = subprocess.run([executable, "-e", script, str(ASSETS)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"grouping": True, "fullRecords": True, "pagination": True, "literal": True}

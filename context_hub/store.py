@@ -44,11 +44,20 @@ def _where(filters: dict[str, Any]) -> tuple[str, list]:
 class ContextStore:
     """Local owner access. Project filters do not grant Scope Recall entry authority."""
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, read_only: bool = False) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if read_only:
+                tables = {
+                    row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if version != SCHEMA_VERSION or not {"context_events", "context_cursors"} <= tables:
+                    raise ValueError("unsupported context journal schema")
+                return
             old = conn.execute("SELECT name FROM sqlite_master WHERE name='context_events'").fetchone()
             foreign = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('context_events','context_cursors')"
@@ -74,7 +83,12 @@ class ContextStore:
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30)
+        if self.read_only:
+            if not self.path.is_file():
+                raise FileNotFoundError(self.path)
+            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        else:
+            conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
         conn.create_function("casefold", 1, lambda value: value.casefold())
         return conn
@@ -162,6 +176,90 @@ class ContextStore:
                 clause = where + (" AND " if where else " WHERE ") + f"{expression} IS ?"
                 groups.append({"value": row[0], **self._aggregate(conn, clause, [*args, row[0]])})
         return {**total, "group_by": group_by, "groups": groups}
+
+    def sessions(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        query: str = "",
+        **filters,
+    ) -> dict:
+        """List native sessions with full-result pagination and harness counts."""
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("limit must be 1..200")
+        if type(offset) is not int or not 0 <= offset < 2**63:
+            raise ValueError("offset must be non-negative")
+        if not isinstance(query, str) or len(query) > 512:
+            raise ValueError("query must be at most 512 characters")
+        where, args = _where(filters)
+        if query.strip():
+            where += " AND " if where else " WHERE "
+            where += (
+                "EXISTS (SELECT 1 FROM context_events matched "
+                "WHERE matched.harness=context_events.harness "
+                "AND matched.host_id=context_events.host_id "
+                "AND matched.session_id=context_events.session_id "
+                "AND instr(casefold(matched.content),?)>0)"
+            )
+            args.append(query.casefold())
+        grouped = (
+            "SELECT harness,host_id,session_id,group_concat(DISTINCT project) projects,"
+            "group_concat(DISTINCT model) models,max(occurred_at) last_activity,count(*) observations,"
+            "sum(event_type='source') source_records,sum(event_type='message') messages,"
+            "sum(event_type='tool_call') tool_calls,sum(event_type='tool_result') tool_results "
+            f"FROM context_events{where} GROUP BY harness,host_id,session_id"
+        )
+        with closing(self._connect()) as conn:
+            total = conn.execute(f"SELECT count(*) FROM ({grouped})", args).fetchone()[0]
+            counts = conn.execute(
+                f"SELECT harness,count(*) sessions FROM ({grouped}) GROUP BY harness ORDER BY harness", args
+            ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM ({grouped}) ORDER BY last_activity DESC,harness,host_id,session_id LIMIT ? OFFSET ?",
+                [*args, limit, offset],
+            ).fetchall()
+        items = [dict(row) for row in rows]
+        next_offset = offset + len(items) if offset + len(items) < total else None
+        return {
+            "items": items,
+            "total": total,
+            "offset": offset,
+            "next_offset": next_offset,
+            "harness_counts": [dict(row) for row in counts],
+        }
+
+    def session_events(
+        self,
+        *,
+        harness: str,
+        host_id: str,
+        session_id: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict:
+        """Read every event field for one selected session, in bounded pages."""
+        for name, value in (("harness", harness), ("host_id", host_id), ("session_id", session_id)):
+            if not isinstance(value, str) or not value.strip() or len(value) > 8192:
+                raise ValueError(name)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be 1..100")
+        if type(offset) is not int or not 0 <= offset < 2**63:
+            raise ValueError("offset must be non-negative")
+        where = " WHERE harness=? AND host_id=? AND session_id=?"
+        identity = [harness, host_id, session_id]
+        with closing(self._connect()) as conn:
+            total = conn.execute("SELECT count(*) FROM context_events" + where, identity).fetchone()[0]
+            rows = conn.execute(
+                "SELECT payload_json FROM context_events"
+                + where
+                + " ORDER BY json_extract(payload_json,'$.source_offset'),"
+                "CASE event_type WHEN 'source' THEN 0 ELSE 1 END,event_id LIMIT ? OFFSET ?",
+                [*identity, limit, offset],
+            ).fetchall()
+        items = [json.loads(row[0]) for row in rows]
+        next_offset = offset + len(items) if offset + len(items) < total else None
+        return {"items": items, "total": total, "offset": offset, "next_offset": next_offset}
 
     @staticmethod
     def _aggregate(conn: sqlite3.Connection, where: str, args: list) -> dict:

@@ -20,6 +20,8 @@ textarea { width: 100%; }
 .card strong { display: block; font-size: 1.5rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: light-dark(#f1f4f7, #20252a); border-radius: 6px; }
 #items button { display: block; width: 100%; text-align: start; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.context-session-open { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
+.context-harness-group { border-top: 1px solid var(--line); padding-top: 8px; }
 #status { min-height: 1.6em; color: light-dark(#a42626, #ffaaaa); }
 [hidden] { display: none !important; }
 @media (max-width: 550px) { body { padding: 12px; } header { align-items: start; flex-direction: column; gap: 0; } }

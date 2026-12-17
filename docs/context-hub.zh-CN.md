@@ -2,6 +2,8 @@
 
 `scope-recall context` 将宿主已经暴露的历史记录汇总到独立 SQLite 事件库，提供增量回填、用量报表、带来源的历史检索，以及跨主机 JSONL 导入导出。共享记忆沿用 Scope Recall 的共享库、MCP 和宿主 hooks。
 
+Web 管理页新增“旧会话”视图，按 harness、主机和会话分类，支持搜索和分页。选择会话可逐页查看完整的原始记录与解析事件字段。默认读取所选记忆库数据目录下的 `context.sqlite3`，也可在启动 `scope-recall ui` 时用 `--context-db` 指定事件库。该页面只浏览已有的事件库，不会自动扫描或导入宿主日志。
+
 ## 两层数据流
 
 ```mermaid

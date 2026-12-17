@@ -374,6 +374,51 @@ def test_filters_unicode_literal_search_and_excerpt_budget(tmp_path):
     assert len(store.stats(group_by="project")["groups"]) == 2
 
 
+def test_session_catalog_groups_harnesses_searches_and_paginates_read_only(tmp_path):
+    codex = tmp_path / "codex.jsonl"
+    claude = tmp_path / "claude.jsonl"
+    remote = tmp_path / "remote.jsonl"
+    _write(codex, [_message("codex needle", session_id="shared-id"), _message("second turn", session_id="shared-id")])
+    _write(claude, [_message("claude context", session_id="claude-id")])
+    _write(remote, [_message("remote context", session_id="shared-id")])
+    database = tmp_path / "context.sqlite3"
+    store = ContextStore(database)
+    store.ingest(adapter_for("dsh", host_id="laptop"), [codex])
+    store.ingest(adapter_for("claude-code", host_id="laptop"), [claude])
+    store.ingest(adapter_for("codex", host_id="server"), [remote])
+
+    reader = ContextStore(database, read_only=True)
+    first = reader.sessions(limit=1)
+    assert first["total"] == 3
+    assert first["next_offset"] == 1
+    assert first["harness_counts"] == [
+        {"harness": "claude-code", "sessions": 1},
+        {"harness": "codex", "sessions": 1},
+        {"harness": "dsh", "sessions": 1},
+    ]
+    assert first["items"][0]["harness"] == "claude-code"
+    second = reader.sessions(limit=1, offset=first["next_offset"])
+    assert second["items"][0]["host_id"] == "server"
+    matching = reader.sessions(query="needle")
+    assert matching["total"] == 1
+    assert matching["items"][0]["observations"] == 4
+    assert matching["items"][0]["messages"] == 2
+
+    events = reader.session_events(harness="dsh", host_id="laptop", session_id="shared-id", limit=2)
+    assert events["total"] == 4
+    assert [event["event_type"] for event in events["items"]] == ["source", "message"]
+    assert events["next_offset"] == 2
+    assert reader.session_events(harness="dsh", host_id="laptop", session_id="shared-id", limit=2, offset=2)["items"][
+        0
+    ]["content"]
+    connection = reader._connect()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            connection.execute("CREATE TABLE forbidden_write(value TEXT)")
+    finally:
+        connection.close()
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, True])
 def test_invalid_costs_are_rejected(value):
     with pytest.raises(ValueError):
