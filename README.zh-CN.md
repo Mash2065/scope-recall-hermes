@@ -77,6 +77,8 @@ flowchart LR
 
 需要 Python 3.11–3.14。
 
+跨 harness 的历史回填、证据检索与用量覆盖报表请参阅[多 harness 上下文事件库](docs/context-hub.zh-CN.md)。它是与共享记忆库并行的独立事件库，只采集各宿主实际暴露的字段。
+
 1. **安装正式包：**
 
    ```bash

@@ -77,6 +77,8 @@ flowchart LR
 
 Requires Python 3.11–3.14.
 
+For cross-harness history backfill, evidence search, and usage coverage reports, see the [Context Hub guide](docs/context-hub.zh-CN.md). It is a separate event journal that complements the shared memory store and accepts only the fields each host exposes.
+
 1. **Install the package:**
 
    ```bash
